@@ -1,36 +1,80 @@
 {
-  "title": "云音乐",
   "config": {
-    "abort": {
-      "single_instance_allowed": "仅允许单个配置"
-    },
     "step": {
       "user": {
-        "title": "接口配置",
-        "description": "为防止你的账号密码泄露，建议自行部署API接口服务 \n免费部署文档：https://neteasecloudmusicapi.vercel.app \n实在是搞不来，也可以付费使用由我部署维护持续更新的接口服务😊",
+        "title": "Cloud Music",
+        "description": "The NetEase Cloud Music service is embedded; no separate NeteaseCloudMusicApi deployment is needed. Bind players, choose quality and sign in from the integration options.",
         "data": {
-          "url": "网易云音乐API"
+          "quality": "Default quality",
+          "media_player": "Target players"
         }
       }
     },
+    "abort": {
+      "single_instance_allowed": "Only one Cloud Music instance is allowed"
+    },
     "error": {
-      "login_failed": "登录失败",
-      "api_failed": "接口地址不正确"
+      "login_failed": "Login failed",
+      "api_failed": "API request failed"
     }
   },
   "options": {
     "step": {
-      "user": {
-        "title": "配置",
-        "description": "关联的媒体播放器必须支持自定义音乐资源，可通过TTS插件自行测试是否可用",
-        "data": {
-          "media_player": "关联媒体播放器",
-          "url": "第三方音乐接口"
+      "init": {
+        "title": "Cloud Music",
+        "menu_options": {
+          "settings": "Playback settings",
+          "login": "Sign in",
+          "logout": "Sign out"
         }
+      },
+      "settings": {
+        "title": "Playback settings",
+        "description": "The proxy player forwards the queue to the selected player. Quality is limited by your account tier.",
+        "data": {
+          "media_player": "Target players",
+          "quality": "Quality",
+          "proxy": "Proxy playback (enable if the player does not follow 302 redirects)",
+          "bilibili_fallback": "Use Bilibili audio for non-VIP or unavailable tracks"
+        }
+      },
+      "login": {
+        "title": "Sign in",
+        "menu_options": {
+          "login_phone": "Phone and password",
+          "login_email": "Email and password",
+          "login_cookie": "Paste cookie"
+        }
+      },
+      "login_phone": {
+        "title": "Phone sign in",
+        "data": {
+          "phone": "Phone number",
+          "password": "Password"
+        }
+      },
+      "login_email": {
+        "title": "Email sign in",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "login_cookie": {
+        "title": "Paste cookie",
+        "description": "Sign in at music.163.com in a browser and paste the full cookie. MUSIC_U is required.",
+        "data": {
+          "cookie": "Cookie"
+        }
+      },
+      "logout": {
+        "title": "Sign out",
+        "description": "Daily recommendations, liked songs and cloud uploads require signing in again."
       }
     },
     "error": {
-      "login_failed": "登录失败"
+      "login_failed": "Login failed. Check the credentials or cookie.",
+      "api_failed": "API request failed. Check the log."
     }
   }
 }

@@ -1,224 +1,434 @@
-import logging, time, datetime
+"""把云音乐播放队列代理到一个真实播放器实体。"""
 
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.components.media_player import MediaPlayerEntity, MediaPlayerDeviceClass, MediaPlayerEntityFeature
-from homeassistant.const import (
-    CONF_TOKEN, 
-    CONF_URL,
-    CONF_NAME,
-    STATE_OFF, 
-    STATE_ON, 
-    STATE_PLAYING,
-    STATE_PAUSED,
-    STATE_IDLE,
-    STATE_UNAVAILABLE
+from __future__ import annotations
+
+import logging
+import random
+import time
+from datetime import timedelta
+
+from homeassistant.components import media_source
+from homeassistant.components.media_player import (
+    MediaPlayerDeviceClass,
+    MediaPlayerEntity,
+    MediaPlayerEntityFeature,
+    async_process_play_media_url,
 )
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    STATE_IDLE,
+    STATE_OFF,
+    STATE_PAUSED,
+    STATE_PLAYING,
+)
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.util import dt as dt_util
 
-from .manifest import manifest
-DOMAIN = manifest.domain
+from .api import Song
+from .const import (
+    ATTR_QUEUE_INDEX,
+    ATTR_QUEUE_LENGTH,
+    ATTR_TARGET,
+    CONF_MEDIA_PLAYERS,
+    DOMAIN,
+    NAME,
+)
+from .runtime import CloudMusicRuntime
 
 _LOGGER = logging.getLogger(__name__)
 
-SUPPORT_FEATURES = MediaPlayerEntityFeature.VOLUME_STEP | MediaPlayerEntityFeature.VOLUME_MUTE | MediaPlayerEntityFeature.VOLUME_SET | \
-    MediaPlayerEntityFeature.PLAY_MEDIA | MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE | MediaPlayerEntityFeature.PREVIOUS_TRACK | MediaPlayerEntityFeature.NEXT_TRACK | \
-    MediaPlayerEntityFeature.BROWSE_MEDIA | MediaPlayerEntityFeature.SEEK | MediaPlayerEntityFeature.CLEAR_PLAYLIST | MediaPlayerEntityFeature.SHUFFLE_SET | MediaPlayerEntityFeature.REPEAT_SET
+SUPPORT_FEATURES = (
+    MediaPlayerEntityFeature.VOLUME_STEP
+    | MediaPlayerEntityFeature.VOLUME_MUTE
+    | MediaPlayerEntityFeature.VOLUME_SET
+    | MediaPlayerEntityFeature.PLAY_MEDIA
+    | MediaPlayerEntityFeature.PLAY
+    | MediaPlayerEntityFeature.PAUSE
+    | MediaPlayerEntityFeature.STOP
+    | MediaPlayerEntityFeature.PREVIOUS_TRACK
+    | MediaPlayerEntityFeature.NEXT_TRACK
+    | MediaPlayerEntityFeature.BROWSE_MEDIA
+    | MediaPlayerEntityFeature.SEEK
+    | MediaPlayerEntityFeature.CLEAR_PLAYLIST
+    | MediaPlayerEntityFeature.SHUFFLE_SET
+    | MediaPlayerEntityFeature.REPEAT_SET
+)
 
-# 定时器时间
-TIME_BETWEEN_UPDATES = datetime.timedelta(seconds=2)
-UNSUB_INTERVAL = None
+# 目标播放器切换曲目时经常短暂 idle，命令后 3 秒内不判定“播完”
+_COMMAND_GRACE = 3.0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    runtime: CloudMusicRuntime = entry.runtime_data
+    targets = entry.options.get(CONF_MEDIA_PLAYERS) or []
+    if isinstance(targets, str):
+        targets = [targets]
+    async_add_entities(
+        [CloudMusicMediaPlayer(runtime, target) for target in targets], True
+    )
 
-    entities = []
-    for source_media_player in entry.options.get('media_player', []):
-      entities.append(CloudMusicMediaPlayer(hass, source_media_player))
-
-    def media_player_interval(now):
-      for mp in entities:
-        mp.interval(now)
-
-    # 开启定时器
-    global UNSUB_INTERVAL
-    if UNSUB_INTERVAL is not None:
-      UNSUB_INTERVAL()
-    UNSUB_INTERVAL = async_track_time_interval(hass, media_player_interval, TIME_BETWEEN_UPDATES)
-
-    async_add_entities(entities, True)
 
 class CloudMusicMediaPlayer(MediaPlayerEntity):
+    """不是独立声卡，只是把 URL 转交给用户选的播放器。"""
 
-    def __init__(self, hass, source_media_player):
-        self.hass = hass
-        self._attributes = {
-            'platform': 'cloud_music'
-        }
-        # fixed attribute
-        self._attr_media_image_remotely_accessible = True
-        self._attr_device_class = MediaPlayerDeviceClass.TV.value
+    _attr_should_poll = False
+    _attr_has_entity_name = False
+    _attr_media_image_remotely_accessible = True
+    _attr_device_class = MediaPlayerDeviceClass.SPEAKER
+
+    def __init__(self, runtime: CloudMusicRuntime, target: str) -> None:
+        self._runtime = runtime
+        self._target = target
+        self._attr_name = f"{NAME} {target.split('.')[-1]}"
+        self._attr_unique_id = f"{DOMAIN}_{target}"
         self._attr_supported_features = SUPPORT_FEATURES
-
-        # default attribute
-        self.source_media_player = source_media_player
-        self._attr_name = f'{manifest.name} {source_media_player.split(".")[1]}'
-        self._attr_unique_id = f'{manifest.domain}{source_media_player}'
-        self._attr_state =  STATE_ON
-        self._attr_volume_level = 1
-        self._attr_repeat = 'all'
+        self._attr_state = STATE_IDLE
+        self._attr_repeat = "off"
         self._attr_shuffle = False
+        self._attr_volume_level = 1.0
+        self._attr_is_volume_muted = False
+        self._attr_media_position = 0
+        self._attr_media_position_updated_at = dt_util.utcnow()
+        self._attr_media_duration = 0
 
-        self.cloud_music = hass.data['cloud_music']
-        self.before_state = None
-        self.current_state = None
+        self.queue: list[Song] = []
+        self.queue_index = -1
 
-    def interval(self, now):
-        # 暂停时不更新
-        if self._attr_state == STATE_PAUSED:
-            return
+        self._advancing = False
+        self._command_at = 0.0
+        self._last_write_position = -1
 
-        media_player = self.media_player
-        if media_player is not None:
-            attrs = media_player.attributes
-            self._attr_media_position = attrs.get('media_position', 0)
-            self._attr_media_duration = attrs.get('media_duration', 0)
-            self._attr_media_position_updated_at = datetime.datetime.now()
-            # 判断是否下一曲
-            if self.before_state is not None:
-                # 判断音乐总时长
-                if self.before_state['media_duration'] > 0 and self.before_state['media_duration'] - self.before_state['media_duration'] <= 5:
-                    # 判断源音乐播放器状态
-                    if self.before_state['state'] == STATE_PLAYING and self.current_state == STATE_IDLE:
-                        self.hass.create_task(self.async_media_next_track())
-                        self.before_state = None
-                        return
+    # ------------------------------------------------------------------
+    # 生命周期
+    # ------------------------------------------------------------------
 
-                # 源播放器空闲 & 当前正在播放
-                if self.before_state['media_duration'] == 0 and self.before_state['media_position'] == 0 and self.current_state == STATE_IDLE \
-                    and self._attr_media_duration == 0 and self._attr_media_position == 0 and self._attr_state == STATE_PLAYING:
-                        self.hass.create_task(self.async_media_next_track())
-                        self.before_state = None
-                        return
-
-            self.before_state = {
-                'media_position': int(self._attr_media_position),
-                'media_duration': int(self._attr_media_duration),
-                'state': self.current_state
-            }
-            self.current_state = media_player.state
-
-        if hasattr(self, 'playlist'):
-            music_info = self.playlist[self.playindex]
-            self._attr_app_name = music_info.singer
-            self._attr_media_image_url = music_info.thumbnail
-            self._attr_media_album_name = music_info.album
-            self._attr_media_title = music_info.song
-            self._attr_media_artist = music_info.singer
-
-    @property
-    def media_player(self):
-        if self.entity_id is not None and self.source_media_player is not None:
-            return self.hass.states.get(self.source_media_player)
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass, [self._target], self._handle_target_event
+            )
+        )
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass, self._tick, timedelta(seconds=2)
+            )
+        )
 
     @property
     def device_info(self):
         return {
-            'identifiers': {
-                (DOMAIN, manifest.documentation)
-            },
-            'name': self.name,
-            'manufacturer': 'shaonianzhentan',
-            'model': 'CloudMusic',
-            'sw_version': manifest.version
+            "identifiers": {(DOMAIN, self._target)},
+            "name": self.name,
+            "manufacturer": "云音乐",
+            "model": "CloudMusic Proxy",
+            "sw_version": "2026.12",
         }
 
     @property
     def extra_state_attributes(self):
-        return self._attributes
+        return {
+            ATTR_TARGET: self._target,
+            ATTR_QUEUE_INDEX: self.queue_index,
+            ATTR_QUEUE_LENGTH: len(self.queue),
+        }
 
-    async def async_browse_media(self, media_content_type=None, media_content_id=None):
-        return await self.cloud_music.async_browse_media(self, media_content_type, media_content_id)
+    @property
+    def target_state(self):
+        return self.hass.states.get(self._target)
 
-    async def async_volume_up(self):
-        await self.async_call('volume_up')
+    # ------------------------------------------------------------------
+    # 浏览 / 播放
+    # ------------------------------------------------------------------
 
-    async def async_volume_down(self):
-        await self.async_call('volume_down')
+    async def async_browse_media(
+        self, media_content_type: str | None = None, media_content_id: str | None = None
+    ):
+        return await self._runtime.browser.async_browse(
+            self, media_content_type, media_content_id
+        )
 
-    async def async_mute_volume(self, mute):
-        self._attr_is_volume_muted = mute
-        await self.async_call('mute_volume', { 'is_volume_muted': mute })
+    async def async_play_media(
+        self, media_type: str, media_id: str, **kwargs
+    ) -> None:
+        if media_source.is_media_source_id(media_id):
+            item = await media_source.async_resolve_media(
+                self.hass, media_id, self.entity_id
+            )
+            url = async_process_play_media_url(self.hass, item.url)
+            self.queue = []
+            self.queue_index = -1
+            self._attr_media_content_id = url
+            self._attr_state = STATE_PLAYING
+            self.async_write_ha_state()
+            await self._call(
+                "play_media",
+                {
+                    "media_content_id": url,
+                    "media_content_type": item.mime_type or media_type or "music",
+                },
+            )
+            return
 
-    async def async_set_volume_level(self, volume: float):
-        self._attr_volume_level = volume
-        await self.async_call('volume_set', { 'volume_level': volume })
+        if media_id.startswith(("http://", "https://")):
+            self.queue = []
+            self.queue_index = -1
+            self._attr_media_content_id = media_id
+            self._attr_state = STATE_PLAYING
+            self.async_write_ha_state()
+            await self._call(
+                "play_media",
+                {"media_content_id": media_id, "media_content_type": media_type or "music"},
+            )
+            return
 
-    async def async_play_media(self, media_type, media_id, **kwargs):
+        request = await self._runtime.browser.async_resolve(self, media_id)
+        if request is None or not request.songs:
+            raise ValueError(f"无法识别要播放的内容：{media_id}")
 
-        self._attr_state = STATE_PAUSED
-        
-        media_content_id = media_id
-        result = await self.cloud_music.async_play_media(self, self.cloud_music, media_id)
-        if result is not None:
-            if result == 'index':
-                # 播放当前列表指定项
-                media_content_id = self.playlist[self.playindex].url
-            elif result.startswith('http'):
-                # HTTP播放链接
-                media_content_id = result
-            else:
-                # 添加播放列表到播放器
-                media_content_id = self.playlist[self.playindex].url
+        self.queue = request.songs
+        await self._play_index(request.index)
 
-        self._attr_media_content_id = media_content_id
-        await self.async_call('play_media', {
-            'media_content_id': media_content_id,
-            'media_content_type': 'music'
-        })
+    async def _play_index(self, index: int) -> None:
+        if not self.queue:
+            return
+        index = max(0, min(index, len(self.queue) - 1))
+        song = self.queue[index]
+
+        try:
+            url = await self._runtime.async_song_url(song)
+        except Exception as err:  # noqa: BLE001 - 交给 HA 日志和界面提示
+            _LOGGER.warning("获取播放地址失败 %s - %s：%s", song.name, song.artist, err)
+            self._attr_state = STATE_IDLE
+            self.async_write_ha_state()
+            raise
+
+        self._advancing = True
+        self._command_at = time.monotonic()
+        self.queue_index = index
+        self._attr_media_title = song.name
+        self._attr_media_artist = song.artist or None
+        self._attr_media_album_name = song.album or None
+        self._attr_media_image_url = self._runtime.cover_url(song.cover)
+        self._attr_media_duration = song.duration_s or 0
+        self._attr_media_position = 0
+        self._attr_media_position_updated_at = dt_util.utcnow()
+        self._attr_media_content_id = url
         self._attr_state = STATE_PLAYING
+        self._last_write_position = 0
+        self.async_write_ha_state()
 
-        self.before_state = None
+        try:
+            await self._call(
+                "play_media",
+                {"media_content_id": url, "media_content_type": "music"},
+            )
+        finally:
+            self._advancing = False
 
-    async def async_media_play(self):
+    # ------------------------------------------------------------------
+    # 播放控制
+    # ------------------------------------------------------------------
+
+    async def async_media_play(self) -> None:
         self._attr_state = STATE_PLAYING
-        await self.async_call('media_play')
+        self.async_write_ha_state()
+        await self._call("media_play")
 
-    async def async_media_pause(self):
+    async def async_media_pause(self) -> None:
         self._attr_state = STATE_PAUSED
-        await self.async_call('media_pause')
+        self.async_write_ha_state()
+        await self._call("media_pause")
 
-    async def async_set_repeat(self, repeat):
-        self._attr_repeat = repeat
+    async def async_media_stop(self) -> None:
+        self._attr_state = STATE_IDLE
+        self.async_write_ha_state()
+        await self._call("media_stop")
 
-    async def async_set_shuffle(self, shuffle):
+    async def async_media_next_track(self) -> None:
+        if not self.queue:
+            return
+        if self._attr_shuffle and len(self.queue) > 1:
+            choices = [i for i in range(len(self.queue)) if i != self.queue_index]
+            await self._play_index(random.choice(choices))
+            return
+        next_index = self.queue_index + 1
+        if next_index >= len(self.queue):
+            if self._attr_repeat != "all":
+                await self.async_media_stop()
+                return
+            next_index = 0
+        await self._play_index(next_index)
+
+    async def async_media_previous_track(self) -> None:
+        if not self.queue:
+            return
+        if self._attr_shuffle and len(self.queue) > 1:
+            choices = [i for i in range(len(self.queue)) if i != self.queue_index]
+            await self._play_index(random.choice(choices))
+            return
+        prev_index = self.queue_index - 1
+        if prev_index < 0:
+            prev_index = len(self.queue) - 1
+        await self._play_index(prev_index)
+
+    async def async_set_shuffle(self, shuffle: bool) -> None:
         self._attr_shuffle = shuffle
+        self.async_write_ha_state()
 
-    async def async_media_next_track(self):
-        self._attr_state = STATE_PAUSED
-        await self.cloud_music.async_media_next_track(self, self._attr_shuffle)
+    async def async_set_repeat(self, repeat: str) -> None:
+        self._attr_repeat = repeat
+        self.async_write_ha_state()
 
-    async def async_media_previous_track(self):
-        self._attr_state = STATE_PAUSED
-        await self.cloud_music.async_media_previous_track(self, self._attr_shuffle)
+    async def async_clear_playlist(self) -> None:
+        self.queue = []
+        self.queue_index = -1
+        self._attr_media_title = None
+        self._attr_media_artist = None
+        self._attr_media_album_name = None
+        self._attr_media_image_url = None
+        self._attr_media_content_id = None
+        self._attr_state = STATE_IDLE
+        self.async_write_ha_state()
 
-    async def async_media_seek(self, position):
-        await self.async_call('media_seek', { 'seek_position': position })
+    async def async_media_seek(self, position: float) -> None:
+        self._attr_media_position = int(position)
+        self._attr_media_position_updated_at = dt_util.utcnow()
+        self.async_write_ha_state()
+        await self._call("media_seek", {"seek_position": position})
 
-    async def async_media_stop(self):
-        await self.async_call('media_stop')
+    # ------------------------------------------------------------------
+    # 音量
+    # ------------------------------------------------------------------
 
-    # 更新属性
-    async def async_update(self):
-        pass
+    async def async_set_volume_level(self, volume: float) -> None:
+        self._attr_volume_level = volume
+        self.async_write_ha_state()
+        await self._call("volume_set", {"volume_level": volume})
 
-    # 调用服务
-    async def async_call(self, service, service_data={}):
-        media_player = self.media_player
-        if media_player is not None:
-            service_data.update({ 'entity_id': media_player.entity_id })
-            await self.hass.services.async_call('media_player', service, service_data)
+    async def async_volume_up(self) -> None:
+        await self._call("volume_up")
+
+    async def async_volume_down(self) -> None:
+        await self._call("volume_down")
+
+    async def async_mute_volume(self, mute: bool) -> None:
+        self._attr_is_volume_muted = mute
+        self.async_write_ha_state()
+        await self._call("volume_mute", {"is_volume_muted": mute})
+
+    # ------------------------------------------------------------------
+    # 目标播放器状态
+    # ------------------------------------------------------------------
+
+    @callback
+    def _handle_target_event(self, event) -> None:
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if new_state is None:
+            return
+
+        if (
+            old_state is not None
+            and old_state.state == STATE_PLAYING
+            and new_state.state in (STATE_IDLE, STATE_OFF)
+            and self._attr_state == STATE_PLAYING
+        ):
+            self.hass.async_create_task(self._handle_track_end())
+
+        if new_state.state == STATE_PAUSED and self._attr_state == STATE_PLAYING:
+            self._attr_state = STATE_PAUSED
+            self.async_write_ha_state()
+        elif (
+            new_state.state == STATE_PLAYING
+            and self._attr_state == STATE_PAUSED
+            and self.queue
+        ):
+            self._attr_state = STATE_PLAYING
+            self.async_write_ha_state()
+
+    async def _tick(self, _now) -> None:
+        if self._attr_state != STATE_PLAYING:
+            return
+        state = self.target_state
+        if state is None:
+            return
+
+        attrs = state.attributes
+        duration = attrs.get("media_duration")
+        position = attrs.get("media_position")
+        changed = False
+
+        volume = attrs.get("volume_level")
+        if volume is not None and volume != self._attr_volume_level:
+            self._attr_volume_level = volume
+            changed = True
+        muted = attrs.get("is_volume_muted")
+        if muted is not None and muted != self._attr_is_volume_muted:
+            self._attr_is_volume_muted = muted
+            changed = True
+
+        if duration:
+            duration = int(duration)
+            if duration != self._attr_media_duration:
+                self._attr_media_duration = duration
+                changed = True
+        if position is not None:
+            position = int(position)
+            if position != self._last_write_position:
+                self._attr_media_position = position
+                self._attr_media_position_updated_at = dt_util.utcnow()
+                self._last_write_position = position
+                changed = True
+
+        if changed:
+            self.async_write_ha_state()
+
+        if duration and position is not None and duration > 0 and position >= duration - 1:
+            await self._handle_track_end()
+
+    async def _handle_track_end(self) -> None:
+        if self._advancing or not self.queue:
+            return
+        if time.monotonic() - self._command_at < _COMMAND_GRACE:
+            return
+
+        self._advancing = True
+        try:
+            if self._attr_repeat == "one":
+                await self._play_index(self.queue_index)
+                return
+            next_index = self.queue_index + 1
+            if next_index < len(self.queue):
+                await self._play_index(next_index)
+            elif self._attr_repeat == "all":
+                await self._play_index(0)
+            else:
+                self._attr_state = STATE_IDLE
+                self._attr_media_position = 0
+                self.async_write_ha_state()
+        finally:
+            self._advancing = False
+
+    # ------------------------------------------------------------------
+    # 服务调用
+    # ------------------------------------------------------------------
+
+    async def _call(self, service: str, data: dict | None = None) -> None:
+        if self.target_state is None:
+            _LOGGER.warning("目标播放器 %s 不存在", self._target)
+            return
+        await self.hass.services.async_call(
+            "media_player",
+            service,
+            {"entity_id": self._target, **(data or {})},
+            blocking=False,
+        )

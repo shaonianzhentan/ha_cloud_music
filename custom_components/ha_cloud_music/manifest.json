@@ -1,9 +1,12 @@
 {
     "domain": "ha_cloud_music",
-    "name": "\u4E91\u97F3\u4E50",
-    "version": "2026.5.6",
+    "name": "云音乐",
+    "version": "2026.12.7.2",
     "config_flow": true,
+    "integration_type": "service",
+    "dependencies": ["http"],
     "documentation": "https://github.com/shaonianzhentan/ha_cloud_music",
+    "issue_tracker": "https://github.com/shaonianzhentan/ha_cloud_music/issues",
     "requirements": [],
     "codeowners": [
         "@shaonianzhentan"

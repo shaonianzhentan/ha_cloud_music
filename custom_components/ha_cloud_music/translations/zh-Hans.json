@@ -1,0 +1,80 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "云音乐",
+        "description": "内置网易云音乐服务，无需再部署 NeteaseCloudMusicApi。添加后可在集成选项里修改播放器、音质，或登录网易云账号。",
+        "data": {
+          "quality": "默认音质",
+          "media_player": "关联播放器"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "只允许添加一个云音乐实例"
+    },
+    "error": {
+      "login_failed": "登录失败",
+      "api_failed": "接口请求失败"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "云音乐",
+        "menu_options": {
+          "settings": "播放设置",
+          "login": "账号登录",
+          "logout": "退出登录"
+        }
+      },
+      "settings": {
+        "title": "播放设置",
+        "description": "代理播放器负责把队列转交给选中的播放器；音质受账号会员等级限制。",
+        "data": {
+          "media_player": "关联播放器",
+          "quality": "音质",
+          "proxy": "代理播放（播放器不跟随 302 跳转时打开）",
+          "bilibili_fallback": "非会员 / 无版权曲目用哔哩哔哩音轨兜底"
+        }
+      },
+      "login": {
+        "title": "账号登录",
+        "menu_options": {
+          "login_phone": "手机号登录",
+          "login_email": "邮箱登录",
+          "login_cookie": "粘贴 Cookie"
+        }
+      },
+      "login_phone": {
+        "title": "手机号登录",
+        "data": {
+          "phone": "手机号",
+          "password": "密码"
+        }
+      },
+      "login_email": {
+        "title": "邮箱登录",
+        "data": {
+          "email": "邮箱",
+          "password": "密码"
+        }
+      },
+      "login_cookie": {
+        "title": "粘贴 Cookie",
+        "description": "在浏览器登录 music.163.com 后复制完整 Cookie，至少包含 MUSIC_U。",
+        "data": {
+          "cookie": "Cookie"
+        }
+      },
+      "logout": {
+        "title": "退出登录",
+        "description": "退出后需要重新登录才能使用每日推荐、我喜欢的音乐和云盘。"
+      }
+    },
+    "error": {
+      "login_failed": "登录失败，请检查账号密码或 Cookie",
+      "api_failed": "接口请求失败，请查看日志"
+    }
+  }
+}
