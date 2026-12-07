@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
+from urllib.parse import quote
 
 import voluptuous as vol
 
@@ -23,6 +25,11 @@ from .const import (
     DEFAULT_QUALITY,
     DOMAIN,
     NAME,
+    QR_IMAGE_URL,
+    QR_STATUS_EXPIRED,
+    QR_STATUS_OK,
+    QR_STATUS_WAIT_CONFIRM,
+    QR_TTL,
     QUALITY_OPTIONS,
 )
 from .runtime import CloudMusicRuntime
@@ -92,7 +99,7 @@ class CloudMusicOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        menu = ["settings", "login"]
+        menu = ["settings", "login", "login_qr"]
         if self.runtime.logged_in:
             menu.append("logout")
         return self.async_show_menu(step_id="init", menu_options=menu)
@@ -133,8 +140,70 @@ class CloudMusicOptionsFlow(OptionsFlow):
     ) -> FlowResult:
         return self.async_show_menu(
             step_id="login",
-            menu_options=["login_phone", "login_email", "login_cookie"],
+            menu_options=["login_qr", "login_phone", "login_email", "login_cookie"],
         )
+
+    async def async_step_login_qr(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """扫码登录：表单里展示二维码，提交即查询扫码结果。"""
+        errors: dict[str, str] = {}
+        client = self.runtime.client
+        assert client is not None
+
+        key = await self._async_qr_key()
+        if user_input is not None:
+            try:
+                result = await client.async_qr_check(key)
+            except NeteaseError as err:
+                _LOGGER.warning("扫码登录检查失败：%s", err)
+                errors["base"] = "api_failed"
+            else:
+                code = int(result.get("code") or 0)
+                if code == QR_STATUS_OK:
+                    account = result.get("account") or await client.async_account()
+                    if account is not None:
+                        await self.runtime.async_set_account(account)
+                        self.runtime.qr.update(key=None, time=0.0, url="")
+                        return self.async_create_entry(
+                            title="", data=self.config_entry.options
+                        )
+                    errors["base"] = "login_failed"
+                elif code == QR_STATUS_WAIT_CONFIRM:
+                    errors["base"] = "qr_wait_confirm"
+                elif code == QR_STATUS_EXPIRED:
+                    errors["base"] = "qr_expired"
+                    key = await self._async_qr_key(refresh=True)
+                else:
+                    errors["base"] = "qr_wait_scan"
+
+        url = f"https://music.163.com/login?codekey={key}"
+        return self.async_show_form(
+            step_id="login_qr",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders={
+                "qr_image": QR_IMAGE_URL.format(quote(url, safe="")),
+                "qr_url": url,
+            },
+        )
+
+    async def _async_qr_key(self, refresh: bool = False) -> str:
+        """复用未过期的二维码 key，避免每次进入表单都换一张图。"""
+        client = self.runtime.client
+        assert client is not None
+        qr = self.runtime.qr
+        now = time.time()
+        key = str(qr.get("key") or "")
+        expired = now - float(qr.get("time") or 0) > QR_TTL
+        if refresh or not key or expired:
+            key = await client.async_qr_key()
+            qr.update(
+                key=key,
+                time=now,
+                url=f"https://music.163.com/login?codekey={key}",
+            )
+        return key
 
     async def async_step_login_phone(
         self, user_input: dict[str, Any] | None = None

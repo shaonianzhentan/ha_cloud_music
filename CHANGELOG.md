@@ -1,5 +1,33 @@
 # CHANGELOG
 
+## 2026-12-07 — 选项里支持扫码登录（2026.12.7.3）
+
+**时间**：2026-12-07
+**原因**：以前扫码登录只能进「媒体 → 云音乐 → 我的音乐 → 扫码登录」，路径深、手机上不好操作；手机号登录在开启二次验证或验证码场景下也用不了。给集成选项补一个扫码入口。
+**备份**：改动在 `dev` 分支提交 `dee40e7` 之上，可 `git diff dee40e7` 复核，`git checkout dee40e7 -- custom_components/ha_cloud_music` 回滚。
+
+### 新增
+
+- `config_flow.py`：`async_step_login_qr`。表单内展示二维码（markdown 图片 + 可点开的登录链接），提交即查询扫码结果：
+  - `801` 未扫码 → 提示「还没有扫码」，沿用同一张二维码；
+  - `802` 已扫码待确认 → 提示「在手机上点确认」；
+  - `803` 确认成功 → 写入账号、清空二维码缓存、结束流程；
+  - `800` 过期 → 自动换新二维码并提示重新扫。
+  二维码 key 复用 `runtime.qr`（300 秒内不重复申请），与媒体库扫码入口共用同一张图。
+- 选项菜单「云音乐」新增一级入口「扫码登录」，同时并入「账号登录」子菜单，置顶。
+- `const.py`：补二维码状态码 `QR_STATUS_EXPIRED/WAIT_SCAN/WAIT_CONFIRM/OK` 与 `QR_TTL`，避免在流程里写魔法数字。
+- `strings.json`、`translations/zh-Hans.json`、`translations/en.json`：新增 `login_qr` 步骤文案与三个二维码相关错误提示。
+
+### 验证
+
+- `python -m compileall`、`pyflakes` 通过；`strings.json` 与两份 translations 均能解析。
+- 真实接口（匿名）验证：`weapi/login/qrcode/unikey` 返回 36 位 unikey，`client/login` 未扫码返回 `801 等待扫码`。
+- 流程桩测（`probe_qrflow.py`，假 client）：
+  - 首次进入渲染 `login_qr` 表单，`description_placeholders` 里二维码图片地址与 `music.163.com/login?codekey=KEY1` 正确；
+  - 未扫码提交 → `errors={"base":"qr_wait_scan"}`，且复用同一 key（未重复申请）；
+  - 803 提交 → 返回 `create_entry`，账号（含 `vip_type=1`）写入 runtime，二维码缓存清空。
+- 未验证：真实 HA 前端页面里的二维码图片渲染效果（不同主题/版本对 description 里 markdown 图片的支持不完全一致，因此同时给了可点开的登录链接兜底）。
+
 ## 2026-12-07 — 移除第三方音源，统一网易云 + B 站音轨兜底（2026.12.7.2）
 
 **时间**：2026-12-07

@@ -1,7 +1,7 @@
 {
     "domain": "ha_cloud_music",
     "name": "云音乐",
-    "version": "2026.12.7.2",
+    "version": "2026.12.7.3",
     "config_flow": true,
     "integration_type": "service",
     "dependencies": ["http"],

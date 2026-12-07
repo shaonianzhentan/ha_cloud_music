@@ -37,6 +37,14 @@ STREAM_TOKEN_TTL = 24 * 60 * 60
 # 二维码登录图片渲染（只负责把登录 URL 画成二维码，与音乐服务无关）
 QR_IMAGE_URL = "https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=8&data={}"
 
+# weapi 二维码登录状态码
+QR_STATUS_EXPIRED = 800
+QR_STATUS_WAIT_SCAN = 801
+QR_STATUS_WAIT_CONFIRM = 802
+QR_STATUS_OK = 803
+# 二维码有效期（秒），过期后重新生成
+QR_TTL = 300
+
 ATTR_TARGET = "target_player"
 ATTR_QUEUE_INDEX = "queue_index"
 ATTR_QUEUE_LENGTH = "queue_length"

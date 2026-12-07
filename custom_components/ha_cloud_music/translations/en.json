@@ -25,6 +25,7 @@
         "menu_options": {
           "settings": "Playback settings",
           "login": "Sign in",
+          "login_qr": "Sign in with QR code",
           "logout": "Sign out"
         }
       },
@@ -41,10 +42,15 @@
       "login": {
         "title": "Sign in",
         "menu_options": {
+          "login_qr": "Sign in with QR code",
           "login_phone": "Phone and password",
           "login_email": "Email and password",
           "login_cookie": "Paste cookie"
         }
+      },
+      "login_qr": {
+        "title": "Sign in with QR code",
+        "description": "Scan the QR code below with the NetEase Cloud Music app (valid for 5 minutes), confirm on your phone, then press Submit to check the sign-in state.\n\n![QR code]({qr_image})\n\nIf the image does not show up, open this link on your phone and scan there: {qr_url}"
       },
       "login_phone": {
         "title": "Phone sign in",
@@ -74,7 +80,10 @@
     },
     "error": {
       "login_failed": "Login failed. Check the credentials or cookie.",
-      "api_failed": "API request failed. Check the log."
+      "api_failed": "API request failed. Check the log.",
+      "qr_wait_scan": "Not scanned yet. Scan the QR code with the NetEase Cloud Music app first.",
+      "qr_wait_confirm": "Scanned. Tap Confirm on your phone, then submit again.",
+      "qr_expired": "The QR code expired. A new one is shown, please scan again."
     }
   }
 }

@@ -25,6 +25,7 @@
         "menu_options": {
           "settings": "播放设置",
           "login": "账号登录",
+          "login_qr": "扫码登录",
           "logout": "退出登录"
         }
       },
@@ -41,10 +42,15 @@
       "login": {
         "title": "账号登录",
         "menu_options": {
+          "login_qr": "扫码登录",
           "login_phone": "手机号登录",
           "login_email": "邮箱登录",
           "login_cookie": "粘贴 Cookie"
         }
+      },
+      "login_qr": {
+        "title": "扫码登录",
+        "description": "用网易云 App 扫描下面的二维码（5 分钟内有效），在手机上确认后点「提交」检查登录状态。\n\n![二维码]({qr_image})\n\n图片没有显示时，点开这个链接用手机打开再扫：{qr_url}"
       },
       "login_phone": {
         "title": "手机号登录",
@@ -74,7 +80,10 @@
     },
     "error": {
       "login_failed": "登录失败，请检查账号密码或 Cookie",
-      "api_failed": "接口请求失败，请查看日志"
+      "api_failed": "接口请求失败，请查看日志",
+      "qr_wait_scan": "还没有扫码，请用网易云 App 扫码后再提交",
+      "qr_wait_confirm": "已扫码，请在手机上点「确认登录」后再提交",
+      "qr_expired": "二维码已过期，已换成新图，请重新扫码"
     }
   }
 }
